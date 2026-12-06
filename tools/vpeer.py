@@ -7,22 +7,21 @@ ONE real Atari + FujiNet at this computer's address and you can test the whole
 link - lobby handshake, lockstep, loss recovery - before a second Atari is
 involved. The PC "player" cannot see the game; it just wanders about and
 shoots now and then, which is enough to see the opponent's rotofoil move and
-the match stay alive.
+the match stay alive. (It does not checksum the game, so the Atari's desync
+check has nothing to compare and stays quiet.)
 
     vpeer.py join <atari-ip>      Atari hosts (answer H there); PC is player 2
     vpeer.py host                 Atari joins (answer J there); PC is player 1
     vpeer.py selftest             no network: two endpoints over a lossy pipe
 
-On the Atari, enter this computer's IP address as the opponent's address.
-Both ends use UDP port 6502.
+On the Atari, choose DIRECT and enter this computer's IP address. Both ends
+use UDP port 6502.
 
 While the game runs vpeer prints, every two seconds: the tick it has reached
 and how many ticks per second it managed (60 = full speed), how much of the
-time it stood still waiting for the Atari's inputs, the round-trip time of the
-link, and how often it had to resend. That is the place to look when play
-stutters: the link takes turns, so smooth play needs an input delay of 1.5
-round trips (npproto.delay_for); less means stop-and-go. Resends mean packets
-are being lost.
+time it stood still waiting for the Atari's inputs, the round trip of an
+input and its acknowledgement, and how many inputs were in flight. Stalls
+mean the input delay is too small for the link (npproto.delay_for).
 """
 import argparse
 import math
@@ -34,27 +33,26 @@ import time
 import npproto as P
 
 TICK = 1 / 59.92          # NTSC frame
-T_O = P.T_O_DEFAULT * TICK  # host retransmit timeout (as on the Atari)
-BEACON = 32 * TICK        # client START / HELLO repeat
+FRAME_TIME = 1 / P.BYTES_PER_FRAME * TICK   # serial time of one byte
+BEACON = 40 * TICK        # client HELLO repeat (as on the Atari)
 
 
 class Player:
     """Lockstep bookkeeping for one side: mirrors the Atari's tick hook."""
 
-    def __init__(self, host, delay, pilot):
-        self.ep = P.Endpoint(host, delay)
+    def __init__(self, delay, pilot):
+        self.ep = P.Endpoint(delay)
         self.tick = 0
         self.pilot = pilot
 
     def advance(self):
-        """Run every tick whose remote input has arrived; queue ours."""
-        n = 0
-        while self.tick < len(self.ep.remote) and \
-                len(self.ep.local) - self.ep.l_base < 56:
+        """Run the next tick if its remote input has arrived; queue ours."""
+        if self.tick < len(self.ep.remote) and \
+                self.ep.unacked() < P.UNACKED_MAX:
             self.ep.push(self.pilot(self.tick + self.ep.delay))
             self.tick += 1
-            n += 1
-        return n
+            return True
+        return False
 
 
 def wander(seed, press_start_at=None):
@@ -79,97 +77,95 @@ def run(args):
     sock.bind(("", args.port))
     sock.settimeout(0.002)
     peer = (args.atari, args.port) if args.atari else None
-    par = P.Parser()
+    lob = P.Parser(types=None, min_len=3)      # the lobby takes any type
     delay = args.delay
     seed = random.randrange(1, 65536)
     print("vpeer: %s on UDP %d%s" % (
         "hosting (PC = player 1)" if host else "joining (PC = player 2)",
         args.port, "" if peer else ", waiting for the Atari to call"))
 
-    def send(pkt):
+    def send(f):
         if peer:
-            sock.sendto(pkt, peer)
+            sock.sendto(f, peer)
 
-    def recv():
-        """One valid packet or None."""
+    def recv(par):
+        """Valid frames that arrived (maybe none)."""
         nonlocal peer
         try:
-            data, src = sock.recvfrom(64)
+            data, src = sock.recvfrom(256)
         except socket.timeout:
-            return None
+            return []
         peer = src
-        got = None
-        for p in par.feed(data):
-            got = p
-        return got
+        return par.feed(data)
 
     def ping(timeout=2.0):
         """Round-trip time in seconds, or None."""
         t = time.time()
-        send(P.packet(P.T_PING, P.PING_BODY))
+        send(P.frame(P.T_PING, bytes(2)))
         while time.time() - t < timeout:
-            p = recv()
-            if p and p[0] & 7 == P.T_PING:
-                return time.time() - t
+            for f in recv(lob):
+                if f[1] == P.T_PING:
+                    return time.time() - t
         return None
 
-    # ---- lobby ------------------------------------------------------------
-    timeout = T_O
+    # ---- handshake --------------------------------------------------------
     last = 0.0
     welcomed = False
-    while True:
+    done = False
+    while not done:
         now = time.time()
         if not host and now - last > BEACON:
-            send(P.packet(P.T_HELLO, bytes([P.VERSION, P.GAME_SUM & 255,
-                                            P.GAME_SUM >> 8])))
+            send(P.frame(P.T_HELLO, bytes([P.VERSION, P.GAME_SUM & 255,
+                                           P.GAME_SUM >> 8])))
             last = now
-        got = recv()
-        if got is None:
-            continue
-        kind = got[0] & 7
-        if host and kind == P.T_HELLO:
-            body = got[1:-1]
-            if body[0] != P.VERSION or body[1] | body[2] << 8 != P.GAME_SUM:
-                print("vpeer: the Atari runs a different version/image "
-                      "(it says version %d)" % body[0])
-                continue
-            if not welcomed and delay is None:
-                ping()                                  # one to settle
-                trips = [ping() for _ in range(P.PINGS)]
-                if None in trips:
-                    delay = P.DELAY_DEFAULT
-                    print("vpeer: could not time the link; delay %d" % delay)
-                else:
-                    worst = math.ceil(max(trips) / TICK)
-                    delay = P.delay_for(worst)
-                    timeout = P.timeout_for(worst) * TICK
-                    print("vpeer: round trip %.0f ms (min %.0f, max %.0f = %d "
-                          "frames) -> delay %d frames"
-                          % (1000 * sum(trips) / len(trips),
-                             1000 * min(trips), 1000 * max(trips), worst,
-                             delay))
-            send(P.packet(P.T_WELCOME, bytes([seed & 255 | 1, seed >> 8, delay])))
-            welcomed = True
-            print("vpeer: HELLO from %s - WELCOME sent (delay %d)" % (peer[0], delay))
-        elif host and kind == P.T_START and welcomed:
-            break
-        elif not host and kind == P.T_PING:
-            send(P.packet(P.T_PING, P.PING_BODY))       # the host is timing us
-            last = time.time() + 1.5                    # ... keep quiet meanwhile
-        elif not host and kind == P.T_WELCOME:
-            delay = got[3]
-            send(P.packet(P.T_START))
-            print("vpeer: WELCOME from %s (delay %d) - START sent" % (peer[0], delay))
-            break
+        for f in recv(lob):
+            kind = f[1]
+            if host and kind == P.T_HELLO:
+                if f[2] != P.VERSION or f[3] | f[4] << 8 != P.GAME_SUM:
+                    print("vpeer: the Atari runs a different version/image "
+                          "(it says version %d)" % f[2])
+                    continue
+                if not welcomed and delay is None:
+                    ping()                                  # one to settle
+                    trips = [ping() for _ in range(P.PINGS)]
+                    if None in trips:
+                        delay = P.DELAY_DEFAULT
+                        print("vpeer: could not time the link; delay %d" % delay)
+                    else:
+                        worst = math.ceil(max(trips) / TICK)
+                        delay = P.delay_for(worst)
+                        print("vpeer: round trip %.0f ms (min %.0f, max %.0f = "
+                              "%d frames) -> delay %d frames"
+                              % (1000 * sum(trips) / len(trips),
+                                 1000 * min(trips), 1000 * max(trips), worst,
+                                 delay))
+                send(P.frame(P.T_WELCOME, bytes([seed & 255 | 1, seed >> 8,
+                                                 delay])))
+                welcomed = True
+                print("vpeer: HELLO from %s - WELCOME sent (delay %d)"
+                      % (peer[0], delay))
+            elif host and kind in (P.T_GO, P.T_DATA) and welcomed:
+                done = True
+            elif not host and kind == P.T_PING:
+                send(P.frame(P.T_PING, bytes(2)))       # the host times us
+                last = time.time() + 1.5                # ... keep quiet a while
+            elif not host and kind == P.T_WELCOME:
+                delay = f[4]
+                for _ in range(3):
+                    send(P.frame(P.T_GO))
+                print("vpeer: WELCOME from %s (delay %d) - GO sent"
+                      % (peer[0], delay))
+                done = True
 
     # ---- game -------------------------------------------------------------
-    pl = Player(host, delay, wander(seed, press_start_at=600 if host else None))
+    pl = Player(delay, wander(seed, press_start_at=600 if host else None))
     ep = pl.ep
+    par = P.Parser()
     t0 = time.time()
-    heard = 0.0 if host else time.time()
-    beacon = time.time()
-    shown = last_byte = sent_at = time.time()
-    st = dict(rx=0, tx=0, resend=0, rtt=[], stall=0.0, tick0=0)
+    tx_free = time.time()
+    shown = time.time()
+    sent = {}                      # tick -> when our input first went out
+    st = dict(rx=0, tx=0, rtt=[], stall=0.0, tick0=0, flight=0)
     while True:
         now = time.time()
         # our clock: never ahead of real time, never past the peer's inputs
@@ -178,81 +174,57 @@ def run(args):
                 t0 += TICK          # stalled: this frame of wall time is lost
                 st["stall"] += TICK
                 break
-        if host and now - heard > timeout:
-            first = ep.tx is None
-            send(ep.kick())
-            st["tx"] += 1
-            st["resend"] += not first
-            heard = sent_at = now
-        if not host and not ep.got_data and now - beacon > BEACON:
-            send(P.packet(P.T_START))
-            beacon = now
-        try:
-            data, src = sock.recvfrom(64)
-        except socket.timeout:
-            data = b""
-        if data:
-            if now - last_byte > 0.035:
-                par.idle()
-            last_byte = now
-            for p in par.feed(data):
-                st["rx"] += 1
-                before = ep.seq
-                reply = ep.on_packet(p)
-                if reply:
-                    if ep.seq != before or not host:
-                        # host: time from our packet to its answer;
-                        # client: time between the host's packets
-                        st["rtt"].append(now - sent_at)
-                        sent_at = now
-                    send(reply)
-                    st["tx"] += 1
-                    heard = now
+        # the transmitter: back to back, at the speed of a 2400 baud line
+        if now >= tx_free:
+            f = ep.build()
+            if f:
+                send(f)
+                st["tx"] += 1
+                tx_free = now + len(f) * FRAME_TIME
+                for t in range(ep.l_base, len(ep.local)):
+                    sent.setdefault(t, now)
+        for f in recv(par):
+            st["rx"] += 1
+            before = ep.l_base
+            ep.on_frame(f, pl.tick)
+            for t in range(before, ep.l_base):
+                if t in sent:
+                    st["rtt"].append(now - sent.pop(t))
+        st["flight"] = max(st["flight"], ep.unacked())
         if now - shown > 2:
             r = st["rtt"]
             span = now - shown
-            print("vpeer: tick %6d (%2.0f/s, stalled %2.0f%%)  %s %3.0f ms "
-                  "(max %3.0f)  rx %d tx %d resent %d"
+            print("vpeer: tick %6d (%2.0f/s, stalled %2.0f%%)  input round "
+                  "trip %3.0f ms (max %3.0f)  in flight %2d  rx %d tx %d"
                   % (pl.tick, (pl.tick - st["tick0"]) / span,
                      100 * st["stall"] / span,
-                     "round trip" if host else "host cycle",
                      1000 * sum(r) / len(r) if r else 0,
-                     1000 * max(r) if r else 0,
-                     st["rx"], st["tx"], st["resend"]))
-            st.update(rtt=[], stall=0.0, tick0=pl.tick)
+                     1000 * max(r) if r else 0, st["flight"],
+                     st["rx"], st["tx"]))
+            st.update(rtt=[], stall=0.0, tick0=pl.tick, flight=0)
             shown = now
 
 
 def selftest():
-    """Two endpoints over a lossy, reordering-free pipe: each side must end up
-    with exactly the other's inputs, in order."""
+    """Two endpoints over a lossy pipe that also cuts frames into pieces:
+    each side must end up with exactly the other's inputs, in order."""
     rnd = random.Random(1)
     for loss in (0.0, 0.3):
-        h = Player(True, 4, wander(11))
-        c = Player(False, 4, wander(22))
+        h = Player(4, wander(11))
+        c = Player(4, wander(22))
         ph, pc = P.Parser(), P.Parser()
-        wire_hc, wire_ch = [], []
-        quiet = 99
-        for step in range(40000):
+        for step in range(20000):
             h.advance()
             c.advance()
-            if wire_hc:
-                for p in pc.feed(wire_hc.pop(0)):
-                    r = c.ep.on_packet(p)
-                    if r and rnd.random() >= loss:
-                        wire_ch.append(r)
-            elif wire_ch:
-                for p in ph.feed(wire_ch.pop(0)):
-                    r = h.ep.on_packet(p)
-                    quiet = 0
-                    if r and rnd.random() >= loss:
-                        wire_hc.append(r)
-            else:
-                quiet += 1
-                if quiet > 8:                      # host timeout
-                    quiet = 0
-                    if rnd.random() >= loss:
-                        wire_hc.append(h.ep.kick())
+            for src, dst, par in ((h, c, pc), (c, h, ph)):
+                f = src.ep.build()
+                if f and rnd.random() >= loss:
+                    if rnd.random() < 0.1:              # line noise
+                        f = bytes([rnd.randrange(256)]) + f
+                    cut = rnd.randrange(len(f) + 1)
+                    for part in (f[:cut], f[cut:]):
+                        for g in par.feed(part):
+                            dst.ep.on_frame(g, dst.tick)
             if h.tick > 3000 and c.tick > 3000:
                 break
         n = min(len(h.ep.remote), len(c.ep.local), 3000)
@@ -264,8 +236,12 @@ def selftest():
         if not ok:
             return 1
     # wire format spot checks (must match src/netplay/resident.s)
-    assert P.packet(P.T_DATA, bytes([0x8F])) == bytes([0x08, 0x8F, 0x0C])
-    assert P.packet(0x80 | P.T_DATA, bytes([0x8F])) == bytes([0x88, 0x8F, 0x0E])
+    f = P.frame(P.T_DATA, bytes([0x18, 0x18, 0xEF]))
+    a, b = 0x5A, 0xC3
+    for x in f[:-2]:
+        a = (a + x) & 255
+        b = (b + a) & 255
+    assert f == bytes([6, 6, 0x18, 0x18, 0xEF, a, b])
     assert P.unrle(P.rle([15] * 5 + [14] * 9)[0]) == [15] * 5 + [14] * 9
     print("wire format: PASS")
     return 0

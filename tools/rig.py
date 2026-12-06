@@ -328,7 +328,8 @@ class Rig:
     # Atari keyboard codes (what KBCODE reads) for the characters tests type
     KEYCODE = {"0": 0x32, "1": 0x1F, "2": 0x1E, "3": 0x1A, "4": 0x18,
                "5": 0x1D, "6": 0x1B, "7": 0x33, "8": 0x35, "9": 0x30,
-               ".": 0x22, "\n": 0x0C, " ": 0x21, "H": 0x39, "J": 0x01}
+               ".": 0x22, "\n": 0x0C, " ": 0x21, "H": 0x39, "J": 0x01,
+               ":": 0x42}                              # (SHIFT + ;)
 
     def type(self, text, hold=4, gap=6):
         """Type characters on the Atari keyboard (see KEYCODE)."""

@@ -6,6 +6,8 @@
 ; the lobby refuses to patch anything unless the image checksum matches.
 ; ============================================================================
 G_START      = $4C00     ; game cold start (the disk's run address)
+G_CLEAR_FROM = $5FB3     ; operand of `LDA #$03` in the start-up clear ($5FA4):
+                         ;   the first page of $0300-$3FFF it zeroes
 G_IDLE_JMP   = $4C8A     ; main loop tail: JMP $4C72
 G_IDLE       = $4C72     ; main loop (render scheduler); logic lives in the tick
 G_TICK       = $4CBE     ; logic tick: INC $B6 / LDA #0 / STA $BA / ...

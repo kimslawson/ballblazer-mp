@@ -117,3 +117,68 @@ The display list is at `$0800`, the scoreboard text at `$094A`.
 
 The title/attract sequence runs by itself. **START** begins a match with the
 current options (3:00, two humans by default). The trigger does not.
+
+## Free memory, measured
+
+The netplay code needs RAM that the game neither writes nor reads, during
+the whole of a match. Two tools find it:
+
+- `tools/memprofile.py` snapshots memory through the title screen, the
+  options, the attract sequence and a long, randomly played match. It lists
+  every byte that ever changed.
+- `tools/readtest.py START END` fills a candidate range with garbage on one
+  of two lockstepped machines and leaves the other's zero. It then plays a
+  long, lossy match. If anything read those bytes, the two simulations or
+  the two pictures would diverge.
+
+What survived both tests:
+
+- `$098A–$0AFF`: never touched by the game.
+- `$0202–$0215` and `$0218–$0221`: OS interrupt vectors and timers. The game
+  never calls through them or counts them once it runs.
+- `$0224–$02FF`: OS variables.
+- `$0100` up to the stack: nothing in this game goes deeper than `$01E6`
+  on its own.
+
+A passing read test is not quite proof. **Zero page `$91–$A0` passed** and
+was in use at the time, but a static scan of the image later found a
+routine (`$55DC–$5652`) that uses it as scratch on a path the test match
+never took. The patch therefore uses no zero page during play.
+
+**Start-up clear.** The game's cold start zeroes `$0300–$3FFF` once
+(`$5FA4`, called only from `$4C1B`). The first page is the operand at
+`$5FB3`. The patch makes it `$0B`, so the code and state in `$098A–$0AFF`
+survive the game's start-up. The lobby zeroes `$0300–$0AFF` itself before
+starting the game.
+
+**RAMTOP.** The image's init stub leaves RAMTOP at `$38`. While the lobby
+runs, the OS screen and display list therefore sit at `$3320–$36FF`. The
+lobby's image must end below `$3320`; its receive ring is at `$3700`.
+
+**BASIC.** The game never touches `PORTB`. On an XL/XE it relies on the
+player holding OPTION at power-on; with BASIC switched in, part of the
+image is hidden under the ROM. The netplay lost screen reboots on OPTION,
+for the same reason.
+
+## What the state checksum may cover
+
+The desync detector (`docs/01-architecture.md`) needs a list of RAM that
+the *simulation* owns. That is everything that changes in play, minus
+anything the renderer writes on its own schedule, because the two machines
+redraw at different moments. `tools/simcells.py` builds the list:
+
+1. Start from memprofile's changed bytes.
+2. Remove the soak's known render areas and our own state.
+3. Remove every byte seen to differ between two lockstepped machines
+   frozen on the same tick, sampled across several seeds.
+
+The result is 331 bytes in 18 ranges (`src/netplay/simcells.inc`,
+addresses only).
+
+Sampling missed some render bytes. The first long soak with the checksum
+switched on reported a mismatch. The test build records the running sum
+after every slice, which pointed at one slice. Inside it, `$33D0–$33D1`, in
+the neighbourhood of player 2's view tables, differ now and then. The
+neighbourhoods of both views' tables (`$23D0–$23EF`, `$33D0–$33EF`) and the
+display list (`$0800–$08FF`) are now excluded outright. Since then: 228
+epochs compared over 12,000 ticks at 30 % frame loss, with no mismatch.

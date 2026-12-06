@@ -10,7 +10,8 @@ output contains your game and must stay on your machine like the original.
 
     mkdisk.py rom/ballblazer.atr build/np/np0 build/ballblazer-net.atr
     mkdisk.py ... --xex out.xex          also write the stream as a .xex
-    mkdisk.py ... --role host --delay 4 --seed 1234   (test builds: preset cfg)
+    mkdisk.py ... --role host --delay 4 --seed 1234 --link int
+                                         (test builds: preset cfg)
 """
 import argparse
 import hashlib
@@ -22,7 +23,7 @@ BOOT_SECTORS = 3
 RESIDENT_ADDR = 0xBC00
 LOBBY_ADDR = 0x2000
 # offsets of the configuration bytes at the start of the resident image
-CFG_ROLE, CFG_DELAY, CFG_BAUD, CFG_RND0, CFG_RND1 = range(5)
+CFG_ROLE, CFG_DELAY, CFG_BAUD, CFG_RND0, CFG_RND1, CFG_LINK = range(6)
 
 
 def parse_stream(x):
@@ -57,6 +58,9 @@ def main():
     ap.add_argument("--role", choices=["host", "client"])
     ap.add_argument("--delay", type=int)
     ap.add_argument("--seed", type=lambda v: int(v, 0))
+    ap.add_argument("--link", choices=["int", "ext"],
+                    help="preset the serial clock: int = POKEY voices 3+4 "
+                         "(emulators), ext = FujiNet's clock (all four voices)")
     ap.add_argument("--force", action="store_true",
                     help="accept an image with a different checksum")
     a = ap.parse_args()
@@ -89,6 +93,8 @@ def main():
     if a.seed is not None:
         res[CFG_RND0] = (a.seed & 0xFF) | 1
         res[CFG_RND1] = a.seed >> 8 & 0xFF
+    if a.link:
+        res[CFG_LINK] = 0x80 if a.link == "ext" else 0x00
 
     new = segs[:-1] + [(RESIDENT_ADDR, bytes(res)), (LOBBY_ADDR, lob),
                        (0x02E0, bytes([LOBBY_ADDR & 255, LOBBY_ADDR >> 8]))]

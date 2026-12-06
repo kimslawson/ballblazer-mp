@@ -12,19 +12,29 @@ rig. It does **not** contain the game.
 
 ## Status
 
-**Playable. First played over a real network between two emulators with
-built-in FujiNets (an iPad and an iPhone); not yet run on real Ataris.**
+**Playable in emulation, and played once over a real network between two
+emulators with built-in FujiNets (an iPad and an iPhone). Not yet run on
+real Ataris.**
 
-- Two emulated Ataris running the patched disk play a full match in lockstep
-  and stay bit-identical in every byte the simulation uses, under 30 % packet
-  loss (`make nplock`).
-- The production serial driver and the boot-time lobby run inside the live
-  game in the emulator, with a cassette image playing the remote machine:
-  every packet received, both roles (`make npserial`).
-- What no emulator here can show is the FujiNet side (its *NetStream* mode is
-  used as its firmware source describes it) and real POKEY timing. The first
-  hardware test is one Atari against `tools/vpeer.py`; see
-  [`docs/06-playing.md`](docs/06-playing.md).
+- **Three ways to play** from one disk:
+  - **ONLINE**: a game relay lists who is waiting; challenge someone.
+  - **DIRECT**: type the other Atari's address.
+  - **Local**: the untouched one-machine game.
+- **Lockstep tested.** Two emulated Ataris running the patched disk play a
+  full match in lockstep, under 30 % frame loss. They stay bit-identical in
+  every byte the simulation uses, and their in-game state checksums agree
+  (`make nplock`).
+- **Driver and lobby tested.** The production serial driver and lobby run
+  inside the live game in the emulator, with a cassette image playing the
+  remote machine or the relay. That covers both direct roles, the relay,
+  and the lost-link screen with its reboot to the lobby (`make npserial`).
+- **Sound.** On a real FujiNet the game keeps **all four sound voices**: the
+  FujiNet clocks the serial port. On an emulator's FujiNet, two voices clock
+  the link and the other two are mixed.
+- **Not yet testable here.** No emulator here can show the FujiNet side (its
+  *NetStream* mode is used as its firmware source describes it) or real
+  POKEY timing. The first hardware test is one Atari against
+  `tools/vpeer.py`; see [`docs/06-playing.md`](docs/06-playing.md).
 
 ## How it works, in one paragraph
 
@@ -34,11 +44,14 @@ simulation is one routine called once per frame; the patch gates it so a tick
 only runs when both players' inputs for it are known, feeds it those inputs
 instead of the local hardware, and replaces POKEY's random numbers with a
 seeded generator both sides share. There is only ever one game state, so the
-ball, the score and every collision agree by construction. The link is
-FujiNet's raw serial-to-UDP bridge at 2400 baud — slow on purpose, because
-the game's display interrupts keep the CPU for 3.3 ms at a time. What a
-player feels is a fixed input delay, which the lobby sets from the measured
-round trip of the link.
+ball, the score and every collision agree by construction. Every 64 ticks
+the two machines compare a checksum of that state, just to be sure. The
+link is FujiNet's raw serial-to-network bridge (*NetStream*) at 2400 baud.
+It is slow on purpose, because the game's display interrupts keep the CPU
+for 3.3 ms at a time. Both sides stream their inputs continuously, each
+frame repeating what the other has not yet acknowledged. What a player
+feels is a fixed input delay, which the lobby sets from the measured round
+trip of the link.
 [`docs/01-architecture.md`](docs/01-architecture.md) has the detail.
 
 ## Quick start
@@ -55,13 +68,15 @@ sudo apt-get install atari800 xvfb imagemagick python3-pil
 make nptest
 ```
 
-Boot `ballblazer-net.atr` from both FujiNets, type each other's address, one
-player answers **H**, the other **J**. Full instructions and troubleshooting:
-[`docs/06-playing.md`](docs/06-playing.md).
+Boot `ballblazer-net.atr` from the FujiNet and choose **1** (online, through
+a relay), **2** (direct: type each other's address, one player answers
+**H**, the other **J**) or just RETURN for the local game. Full instructions
+and troubleshooting: [`docs/06-playing.md`](docs/06-playing.md).
 
 ## Requirements
 
-- Atari 400/800 with 48K, or any XL/XE; NTSC or PAL (PAL untested).
+- Atari 400/800 with 48K, or any XL/XE (boot holding OPTION, as for the
+  original); NTSC or PAL (PAL untested).
 - FujiNet firmware v1.6.0 or later (the first release with NetStream).
 - The supported disk image — one specific dump, checked by checksum
   ([`rom/README.md`](rom/README.md)).
@@ -78,21 +93,27 @@ stays with you, as do RAM dumps and local listings (`.gitignore` enforces it).
 
 ```
 src/netplay/   resident.s  the part that stays in memory: tick gate, inputs,
-                           PRNG, serial driver, protocol, sound mixing
-               lobby.s     boot-time front end: FujiNet set-up, handshake,
-                           the RAM patch table
+                           PRNG, serial driver, protocol, state checksum,
+                           lost screen, sound mixing
+               lobby.s     boot-time front end: FujiNet set-up, relay and
+                           direct handshakes, the RAM patch table
+               simcells.inc  the RAM the state checksum covers (generated;
+                           addresses only)
                game.inc    the game addresses the patch relies on
                hw.inc      Atari hardware equates
 cfg/           netplay.cfg (ld65), plus the disassembly harness configs
 tools/         mkdisk.py   build the netplay disk from your image
                vpeer.py    a PC stand-in for the second Atari (UDP)
                npproto.py  the link protocol in Python (reference)
+               memprofile.py, readtest.py  which RAM the game really uses
+               simcells.py which of it is simulation state
                rig.py      scriptable atari800: frame-exact input, monitor,
                            screenshots
                atr.py, dump_ram.sh, scan_findings.py, mkfakecart.py, ...
 tests/         nplink.py   two linked emulators (harness)
                np_soak.py  lockstep soak with memory comparison
                np_serial.py  serial driver + lobby against a "tape" peer
+               np_delay.py the input delay rule, on a simulated line
 disasm/        da65 control files and scripts (boot loader, label map)
 docs/          01 architecture · 02 link · 03 disassembly · 04 findings ·
                05 timing · 06 playing
@@ -104,5 +125,10 @@ ROADMAP.md     status and what is left
 
 - FujiNet — <https://fujinet.online>; NetStream as implemented in
   [fujinet-firmware](https://github.com/FujiNetWIFI/fujinet-firmware).
+- Thomas Cherryhomes'
+  [Atari 5200 Ballblazer netplay](https://github.com/FujiNetWIFI/fujinet-atari5200-ballblazer)
+  and its relay, `bb-relay` (FujiNet game relay protocol v1). The ONLINE mode
+  speaks that protocol, and our link frames are valid relay frames. No code
+  was copied.
 - Built with the [cc65](https://cc65.github.io/) suite and
   [atari800](https://atari800.github.io/).

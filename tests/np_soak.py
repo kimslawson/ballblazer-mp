@@ -12,9 +12,11 @@ import time
 
 from nplink import Link, ranges, ROOT
 
-IGNORE = [(0x0100, 0x01FF),      # stack page: link state, rings
-          (0x0AD0, 0x0AFF),      # the test build's mailboxes
-          (0xBC00, 0xBC00)]      # cfg_role
+IGNORE = [(0x0100, 0x01FF),      # stack page: resident code, the stack
+          (0x0202, 0x0221),      # link variables (page 2)
+          (0x098A, 0x0AFF),      # resident code, link state and rings
+          (0xBC00, 0xBC00),      # cfg_role
+          (0xBC06, 0xBFFF)]      # the test build's mailboxes (and code)
 
 # Display bookkeeping. Each machine redraws its two views whenever its own
 # main loop gets round to it, so these legitimately differ at a given tick;
@@ -79,6 +81,7 @@ def main():
                 last = None
         k.h.shot(ROOT + "/build/shots/soak_h_end.png")
         k.c.shot(ROOT + "/build/shots/soak_c_end.png")
+        sums = [(k.state(r)["sum_ok"], k.state(r)["sum_bad"]) for r in (k.h, k.c)]
     print("ever-differing addresses (count):")
     for s, e in ranges(sorted(ever)):
         print("  %04X-%04X  %s" % (s, e, " ".join(str(ever[a])
@@ -87,6 +90,14 @@ def main():
     if bad:
         print("FAIL: simulation state differed at:",
               " ".join("%04X" % a for a in sorted(set(bad))))
+        sys.exit(1)
+    print("state checksums (64-tick epochs) agreed / disagreed: host %d / %d, "
+          "client %d / %d" % (sums[0] + sums[1]))
+    if sums[0][1] or sums[1][1]:
+        print("FAIL: the desync detector fired")
+        sys.exit(1)
+    if not sums[0][0] or not sums[1][0]:
+        print("FAIL: no epoch was ever compared")
         sys.exit(1)
     if ticks < rounds * 20:
         print("FAIL: the match barely advanced (%d ticks)" % ticks)

@@ -1,24 +1,43 @@
 #!/usr/bin/env python3
 """npproto - reference implementation of the Ballblazer netplay link protocol.
 
-Mirrors src/netplay/resident.s byte for byte. Used by the emulator tests and by
-tools/vpeer.py (a PC stand-in for the second Atari).
+Mirrors src/netplay/resident.s (the game) and src/netplay/lobby.s (the
+handshake) byte for byte. Used by the emulator tests and by tools/vpeer.py (a
+PC stand-in for the second Atari).
 
-Packet:  [hdr] [0-7 body bytes] [checksum]
-  hdr   bit 7   sequence bit
-        bit 5-3 body length
-        bit 2-0 type (0 DATA, 1 START, 2 HELLO, 3 WELCOME, 4 PING)
-  DATA body byte: bits 0-4 input code, bits 5-7 = repeat count - 1
-  input code: bits 0-3 joystick nibble (PORTA style, 0 = pushed) or a key
-              (1 START, 2 SELECT, 3 OPTION, 4 SPACE, 8 ESC, 12 RETURN);
-              bit 4 = trigger pressed
+Frame (also a frame of the FujiNet game relay's protocol v1, so a relay passes
+it on unchanged):
+
+    LEN TYPE BODY... CKA CKB     LEN = the bytes after it (TYPE .. CKB)
+    check bytes: a = $5A, b = $C3; for LEN, TYPE, BODY: a += byte, b += a
+
+In a match (both directions stream all the time, full duplex):
+    DATA $06  ACK BASE RUN...  ACK  = first tick of the receiver's inputs the
+                                      sender still lacks
+                               BASE = tick the first RUN starts at (the
+                                      sender's oldest unacknowledged input)
+                               RUN  = bits 0-4 input code, 5-7 repeats - 1
+    SUM  $07  EPOCH A B        checksum of 64 ticks of simulation state
+Handshake (direct link):
+    HELLO $20 VERSION SUM_LO SUM_HI    client -> host, repeated
+    WELCOME $21 SEED_LO SEED_HI DELAY  host -> client
+    PING $22 x x                       host times the link; client echoes
+    GO $23                             client -> host (3 times)
+Input code: bits 0-3 joystick nibble (PORTA style, 0 = pushed) or a key
+(1 START, 2 SELECT, 3 OPTION, 4 SPACE, 8 ESC, 12 RETURN); bit 4 = trigger.
 """
-T_DATA, T_START, T_HELLO, T_WELCOME, T_PING = 0, 1, 2, 3, 4
+T_DATA, T_SUM = 0x06, 0x07
+T_HELLO, T_WELCOME, T_PING, T_GO = 0x20, 0x21, 0x22, 0x23
 NEUTRAL = 0x0F
-VERSION = 3
+VERSION = 4
 DELAY_MIN, DELAY_MAX, DELAY_DEFAULT = 3, 20, 9
 GAME_SUM = 0xA4A5
 PORT = 6502
+RUNS = 6                   # at most this many runs in one DATA frame
+KEEP = 8                   # with nothing new, still send every 8 ticks
+RING = 64                  # the Atari's input rings (ticks)
+UNACKED_MAX = 56           # the Atari stalls rather than queue more
+CK_A, CK_B = 0x5A, 0xC3
 
 KEYS = {"start": 1, "select": 2, "option": 3, "space": 4, "esc": 8,
         "return": 12}
@@ -36,70 +55,75 @@ def code(stick="", trig=False, key=None):
 
 
 PINGS = 16                 # round trips the lobby times
-PING_BODY = bytes(2)       # a PING is the size of a typical DATA packet
-T_O_DEFAULT, T_O_MIN = 30, 12
+BAUD = 2400
+BYTES_PER_FRAME = BAUD / 10 / 59.92     # ~4 bytes leave per video frame
 
 
 def delay_for(worst):
-    """The input delay the lobby derives from the slowest of the round trips
-    it timed, in frames (lobby.s `measure`).
+    """The input delay the lobby derives from the slowest of the PINGs it
+    timed, in frames (lobby.s `measure`).
 
-    The link takes turns: each side hears from the other once per round trip
-    RT, and what it hears was sampled RT/2 earlier. A packet built at time t
-    carries inputs up to tick(t) + delay and must last until the next one
-    arrives; for the host that is at t + 2 RT - RT/2, for the client the same
-    by symmetry, so stall-free play needs delay >= 1.5 RT. Below that the
-    game runs at 2/3 * delay / RT of full speed."""
-    worst = min(worst, DELAY_MAX)
-    return max(DELAY_MIN, min(DELAY_MAX, worst + (worst + 1) // 2 + 1))
-
-
-def timeout_for(worst):
-    """Host resend timeout in frames: three worst round trips of silence."""
-    return max(T_O_MIN, min(T_O_DEFAULT, 3 * min(worst, DELAY_MAX)))
+    Both machines stream continuously, so an input only has to travel one way:
+    wait for the frame being sent to finish (up to 3 frames at 2400 baud), its
+    own frame, the network. In lockstep each machine may then run ahead of the
+    other by up to delay - (that latency), so delay >= one-way latency would
+    do - but a frame carries at most RUNS runs, starting from the oldest input
+    not yet acknowledged, and on a slow link more inputs than that are in
+    flight: the newest then wait for an acknowledgement. So:
+        delay = round trip / 2 + 5,  and 1 more per frame beyond 16
+    (tests/np_delay.py simulates the link and checks this)."""
+    d = (worst + 1) // 2 + 5 + max(0, worst - 16)
+    return max(DELAY_MIN, min(DELAY_MAX, d))
 
 
-def csum(data):
-    a = 0xA5
-    for b in data:
-        a ^= b
-        c = a >> 7
-        a = (a << 1) & 0xFF
-        a = (a + 0x1D + c) & 0xFF
-    return a
+def check(data):
+    a, b = CK_A, CK_B
+    for x in data:
+        a = (a + x) & 0xFF
+        b = (b + a) & 0xFF
+    return a, b
 
 
-def packet(hdr, body=b""):
-    p = bytes([hdr | (len(body) << 3)]) + bytes(body)
-    return p + bytes([csum(p)])
+def frame(typ, body=b""):
+    f = bytes([len(body) + 3, typ]) + bytes(body)
+    return f + bytes(check(f))
 
 
 class Parser:
-    """Byte stream -> validated packets (same framing rules as the 6502)."""
+    """Byte stream -> validated frames, found by shape (as the 6502 does):
+    a plausible LEN, an accepted TYPE, the check bytes. Anything else is
+    shifted out one byte at a time."""
 
-    def __init__(self):
+    def __init__(self, types=(T_DATA, T_SUM), min_len=5, max_len=11):
         self.buf = bytearray()
-
-    def idle(self):
-        self.buf.clear()
+        self.types, self.min_len, self.max_len = types, min_len, max_len
 
     def feed(self, data):
         out = []
-        for b in data:
-            self.buf.append(b)
-            need = ((self.buf[0] >> 3) & 7) + 2
-            if len(self.buf) >= need:
-                p = bytes(self.buf)
-                self.buf.clear()
-                if csum(p[:-1]) == p[-1]:
-                    out.append(p)
+        for x in data:
+            self.buf.append(x)
+            while self.buf:
+                n = self.buf[0]
+                if not self.min_len <= n <= self.max_len or (
+                        len(self.buf) > 1 and self.types is not None and
+                        self.buf[1] not in self.types):
+                    del self.buf[0]
+                    continue
+                if len(self.buf) < n + 1:
+                    break
+                f = bytes(self.buf[:n + 1])
+                if check(f[:-2]) == (f[-2], f[-1]):
+                    out.append(f)
+                    self.buf.clear()
+                    break
+                del self.buf[0]
         return out
 
 
-def rle(codes, max_items=4):
-    """Pack consecutive input codes -> (body bytes, how many were consumed)."""
+def rle(codes, max_runs=RUNS):
+    """Pack consecutive input codes -> (runs, how many codes they hold)."""
     body, i = bytearray(), 0
-    while i < len(codes) and len(body) < max_items:
+    while i < len(codes) and len(body) < max_runs:
         c, run = codes[i], 1
         i += 1
         while i < len(codes) and codes[i] == c and run < 8:
@@ -117,47 +141,54 @@ def unrle(body):
 
 
 class Endpoint:
-    """One side of the in-game exchange (after the handshake)."""
+    """One side of a match: our inputs (local, indexed by tick), theirs
+    (remote), what they have acknowledged (l_base). Mirrors `build` and
+    `got_data`, 8-bit tick fields included."""
 
-    def __init__(self, host, delay):
-        self.host = host
+    def __init__(self, delay):
         self.delay = delay
-        self.local = [NEUTRAL] * delay      # our inputs, indexed by tick
-        self.remote = [NEUTRAL] * delay     # theirs
-        self.l_base = delay                 # first tick the peer lacks
-        self.seq = 0x00 if host else 0x80   # host: in flight; client: last seen
-        self.tx = None                      # last packet (for retransmission)
-        self.tx_cnt = 0
-        self.got_data = False
+        self.local = [NEUTRAL] * delay
+        self.remote = [NEUTRAL] * delay
+        self.l_base = delay
+        self.b_ack = None
+        self.keep = 0
 
     def push(self, c):
         """Queue our input for the next tick slot."""
         self.local.append(c)
 
-    def build(self):
-        body, n = rle(self.local[self.l_base:])
-        self.tx_cnt = n
-        self.tx = packet(self.seq | T_DATA, body)
-        return self.tx
+    def unacked(self):
+        return len(self.local) - self.l_base
 
-    def kick(self):
-        """Host only: (re)send when nothing has been heard for a while."""
-        return self.tx if self.tx else self.build()
-
-    def on_packet(self, p):
-        """Handle a valid packet; returns the packet to send back, or None."""
-        if p[0] & 7 != T_DATA:
-            return None
-        s = p[0] & 0x80
-        if self.host:
-            if s != self.seq:
+    def build(self, force=False):
+        """The next DATA frame, or None when there is nothing to say (the
+        Atari stays quiet, except for a keepalive every KEEP calls)."""
+        if not force and not self.unacked() and self.b_ack == len(self.remote):
+            self.keep += 1
+            if self.keep < KEEP:
                 return None
-            self.seq ^= 0x80
-        else:
-            if s == self.seq:
-                return self.tx              # duplicate: repeat our answer
-            self.seq = s
-            self.got_data = True
-        self.l_base += self.tx_cnt
-        self.remote += unrle(p[1:-1])
-        return self.build()
+        self.keep = 0
+        self.b_ack = len(self.remote)
+        runs, _ = rle(self.local[self.l_base:])
+        return frame(T_DATA, bytes([self.b_ack & 0xFF, self.l_base & 0xFF])
+                     + runs)
+
+    def on_frame(self, f, tick=None):
+        """A valid frame from the peer. tick = our next tick, for the ring
+        room check (the Atari never stores more than 60 ticks ahead)."""
+        if f[1] != T_DATA:
+            return
+        ack, base = f[2], f[3]
+        step = (ack - self.l_base) & 0xFF
+        if step <= (self.unacked() & 0xFF):
+            self.l_base += step
+        have = (len(self.remote) - base) & 0xFF
+        if have >= 0x80:
+            return                       # a gap: cannot happen
+        for c in unrle(f[4:-2]):
+            if have:
+                have -= 1
+                continue
+            if tick is not None and len(self.remote) - tick >= 60:
+                return
+            self.remote.append(c)

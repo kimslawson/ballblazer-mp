@@ -2,15 +2,18 @@
 
 ## You need
 
-- Two Atari 8-bit computers (48K 800 or any XL/XE), NTSC or PAL, each with a
-  **FujiNet** on firmware **v1.6.0 or later** (released 2026-05-01). That is
-  the release where the old fixed-19200 "UDP stream" became *NetStream*, with
-  the baud-rate byte and motor-line gating this patch relies on. On v1.5.x
-  and earlier the `$F0` command exists but the FujiNet talks 19200 baud to
-  our 2400, so the lobby's handshake never completes; update it.
-- Both FujiNets on the same network (or UDP port 6502 forwarded to each).
+- An Atari 8-bit computer: a 48K 800, or any XL/XE; NTSC or PAL. On an
+  XL/XE, hold **OPTION** while switching on, as the original game needs.
+- A **FujiNet** on firmware **v1.6.0 or later** (released 2026-05-01). That
+  is the release where the old fixed-19200 "UDP stream" became *NetStream*,
+  with the baud-rate byte, the external clock and motor-line gating this
+  patch relies on. On v1.5.x and earlier the `$F0` command exists, but the
+  FujiNet talks 19200 baud to our 2400 and nothing connects.
 - Your own copy of the Ballblazer disk image this patch supports (see
   `rom/README.md`). Both players must use the same image.
+- For **ONLINE** play: a game relay to meet at (see below). For **DIRECT**
+  play: both FujiNets on the same network, or UDP port 6502 forwarded to
+  each.
 
 ## Build the disk
 
@@ -47,46 +50,87 @@ the emulator tests run there too (see the end of this document).
 
 ## Play
 
-1. Put `ballblazer-net.atr` on both FujiNets as D1: and boot both Ataris.
-2. Each shows `THIS ATARI'S ADDRESS:` and its IP. Tell each other.
-   (A FujiNet-PC — emulators, phone apps — does not know its host's
-   address; the lobby then says so, and you look the address up in that
-   device's network settings instead.)
-3. Type the **opponent's** address and RETURN. (Just RETURN = the ordinary
-   local game, completely unpatched.)
-4. One player answers **H** (host, player 1, top view). At the delay prompt
-   just press RETURN: the lobby times the link and picks the input delay
-   (or type a number, 3-20). The other answers **J** (join, player 2,
-   bottom).
-5. `WAITING FOR OPPONENT` — when the handshake completes both machines start
-   the game together. START on either machine begins a match; SELECT/OPTION
-   and the host's stick set the options as usual. Each player uses the
-   joystick in **port 1** of their own machine.
+Put `ballblazer-net.atr` on the FujiNet as D1: and boot. The lobby shows:
+
+- **Your address.** A FujiNet-PC (emulators, phone apps) does not know its
+  host's address, so the lobby says so. Look the address up in that
+  device's network settings instead. This line also says how the sound
+  will be: all four voices on a real FujiNet; two on an emulator's, where
+  the other two clock the serial port.
+- **Your name.** This is the user name the FujiNet Lobby client stored on
+  your FujiNet, or `GUESTnn` if there is none.
+- **The menu:**
+
+```
+1 = ONLINE: FIND AN OPPONENT
+2 = DIRECT: TYPE THE OTHER ATARI'S ADDRESS
+JUST RETURN = LOCAL GAME (ONE ATARI)
+```
+
+### ONLINE
+
+1. Type the relay's address (`host` or `host:port`, port 9803 if none). The
+   lobby remembers it until you switch off; next time, plain RETURN reuses
+   it.
+2. The relay lists who is waiting there, refreshed every 4 seconds. Press
+   **1–8** to challenge a player, or wait to be challenged. START goes back.
+3. When a match is made, both machines show `PLAYING AGAINST:` and the
+   other player's name, and the game starts. Whoever was waiting is player
+   1 (top view). The relay chooses the input delay.
+
+**Which relay?** Any server running `bb-relay` (from Thomas Cherryhomes'
+Atari 5200 Ballblazer netplay) with `--proto 1` on a port of its own. Its
+frames are ours; see `docs/02-link.md`. This game needs its own port,
+because a relay serves one game per port. There is no public one for the
+8-bit version yet.
+
+### DIRECT
+
+1. Type the **opponent's** address and RETURN.
+2. One player answers **H** (host, player 1, top view). At the delay prompt,
+   just press RETURN: the lobby times the link and picks the input delay.
+   Or type a number, 3–20.
+3. The other answers **J** (join, player 2, bottom).
+4. `WAITING FOR THE OTHER ATARI.` When the handshake completes, both
+   machines start the game together.
 
 **Mistyped the address?** BACK SPACE works as usual while you type (some
 emulator keyboards do not pass it on). After that there are two ways back
-to the address prompt, neither of which needs an editing key: answer the
-host/join question with just RETURN, or press START while the lobby says
-`WAITING`. From the address prompt, plain RETURN starts a local game.
+to the menu, neither of which needs an editing key: answer the host/join
+question with just RETURN, or press START while the lobby is waiting.
+
+### In the game
+
+START on either machine begins a match. SELECT/OPTION and the host's stick
+set the options as usual. Each player uses the joystick in **port 1** of
+their own machine.
 
 ### What to expect
 
-- Steering answers `delay` frames late. The lobby shows the round trip it
-  measured (average and worst, in frames) and the delay it chose, which is
-  one and a half times the worst plus one - what a turn-taking link needs
-  to run without stopping. If play still stutters, host again and type a
-  larger number; if it is smooth and you want it snappier, a smaller one.
-  Emulators with a built-in FujiNet need roughly twice the delay real
-  hardware should (see `docs/05-timing.md`).
-- Sound: POKEY voices 3 and 4 are the serial clock, so each tick the two
-  loudest of the game's four voices are played. Most of the time that is
-  everything; in busy passages the quietest parts drop out.
-- If the link drops, both games freeze. Power-cycle to start over. Do not use
-  System Reset once the game is running.
+- **Delay.** Steering answers `delay` frames late. On a direct link the
+  lobby shows the round trip it measured (average and worst, in frames) and
+  the delay it chose (`docs/05-timing.md`). If play stutters, host again
+  and type a larger number; if it is smooth and you want it snappier, try a
+  smaller one. Emulators with a built-in FujiNet need a few frames more than
+  real hardware.
+- **Sound.**
+  - On a real FujiNet, the FujiNet clocks the serial port, and the game
+    plays all four voices exactly as it would alone. (SELECT held while you
+    confirm the address overrides this; see the troubleshooting table.)
+  - On an emulator's FujiNet, POKEY voices 3 and 4 are the serial clock, so
+    each tick the two loudest of the game's four voices are played. Most of
+    the time that is everything; in busy passages the quietest parts drop
+    out.
+- **Lost link.** If the other side goes silent for 12.8 seconds, the game
+  stops with **NO ANSWER**.
+- **Desync.** If the two machines' games ever disagree (the 64-tick state
+  checksums differ), the game stops with **OUT OF SYNC**.
+- **Getting back.** On either screen, **OPTION** reboots into the lobby.
+  Do not use System Reset once the game is running.
 
 ## One Atari and a PC
 
-`tools/vpeer.py` speaks the same protocol over UDP and stands in for the
+`tools/vpeer.py` speaks the direct protocol over UDP and stands in for the
 other machine. Its "player" just wanders and shoots, but it exercises the
 whole link:
 
@@ -95,8 +139,14 @@ python3 tools/vpeer.py host              # then answer J on the Atari
 python3 tools/vpeer.py join 192.168.1.50 # the Atari's address; answer H there
 ```
 
-On the Atari, enter the PC's IP as the opponent's address. vpeer prints a
-status line every two seconds (ticks, packets, resends).
+On the Atari, choose DIRECT and enter the PC's IP. vpeer prints a status
+line every two seconds:
+
+- the tick it has reached;
+- ticks per second (60 = full speed);
+- the share of time it waited for the Atari;
+- the round trip of an input and its acknowledgement;
+- how many inputs were in flight.
 
 ## Emulators with a FujiNet
 
@@ -105,52 +155,63 @@ An emulator can stand in for a real Atari + FujiNet if **all three** hold:
 1. its Atari core relays NetStream over NetSIO — current `atari800` does
    (raw serial bytes are forwarded once command `$F0` was acknowledged, the
    motor line is on, `AUDCTL` has voices 3+4 joined at 1.79 MHz, and `SKCTL`
-   is in mode `$00`, `$10`, `$30` or `$40`; this patch uses `$13`/`$43`);
+   is in mode `$00`, `$10`, `$30` or `$40`). The lobby recognises an
+   emulator's FujiNet by its address and uses exactly that (INT mode,
+   `SKCTL $33`);
 2. the FujiNet-PC it talks to is built from firmware v1.6.0 or later;
-3. each emulated machine is on a **different IP address** — both ends listen
-   on UDP 6502, so two instances on one computer collide.
+3. for DIRECT play, each emulated machine is on a **different IP address**.
+   Both ends listen on UDP 6502, so two instances on one computer collide.
+   ONLINE play (TCP to a relay) has no such limit.
 
-FujiNet-PC always reports its own address as 127.0.0.1, so the lobby asks you
-to look it up on the host device instead of showing it.
+FujiNet-PC always reports its own address as 127.0.0.1 (or nothing), so the
+lobby asks you to look it up on the host device instead of showing it.
 
 Fujisan (libatari800 + a bundled FujiNet-PC) fits that shape; whether a given
 release has points 1 and 2 depends on what it bundles. Serving the `.atr`
 from TNFS is fine: the game is fully loaded before NetStream starts and the
 disk is never touched again. An emulator does not exercise real POKEY timing,
-so it tests the FujiNet side and the protocol, not the 0.9 ms receive margin.
+so it tests the FujiNet side and the protocol, not the 0.9 ms receive margin
+and not EXT mode, which no emulator models.
 
 ## What is verified, and how
 
 | claim | evidence | status |
 |---|---|---|
-| the netplay code assembles and fits; the protocol reference survives 30 % loss | `make test` (no image needed) | ✅ |
-| two machines running the patched game stay bit-identical in everything the simulation uses | `make nplock`: two linked emulators, scripted joysticks, 30 % packet loss; both frozen on the same tick and all 64 KB compared, repeatedly | ✅ thousands of ticks, several seeds |
-| the interrupt-driven serial driver receives and sends every packet while the game's display kernels run | `make npserial`: a 2400-baud cassette image plays the remote machine against the production code; the emulator models POKEY's one-byte buffer | ✅ 600 packets / 60 s, both roles, 0 damaged |
-| the lobby's prompts, role and delay entry, both ways back to the address prompt, handshake, and game start | same test, typed through the real prompts | ✅ |
-| a full match plays — ball, goals, score, clock | screenshots from the above (`build/shots/`) | ✅ |
-| the two FujiNet commands and NetStream's behaviour | read from the firmware source only | ⏳ **needs real hardware** |
+| the netplay code assembles and fits; the protocol reference survives loss, split and noisy frames; the lobby's delay rule never stalls | `make test` (no image needed): `vpeer.py selftest`, `tests/np_delay.py` | ✅ |
+| two machines running the patched game stay bit-identical in everything the simulation uses | `make nplock`: two linked emulators, scripted joysticks, 30 % frame loss; both frozen on the same tick and all 64 KB compared | ✅ 200 rounds, ~12,000 ticks |
+| the in-game state checksum agrees in a correct match | the same soak counts the epochs compared and fails on any mismatch | ✅ 228 epochs agreed, 0 disagreed |
+| the interrupt-driven serial driver receives and sends every frame, full duplex, while the game's display kernels run | `make npserial`: a 2400-baud cassette image plays the remote machine against the production code; the emulator models POKEY's one-byte buffer | ✅ 600 frames / 60 s, both roles |
+| the lobby: menu, DIRECT prompts, both ways back, the timed handshake | the same test, typed through the real prompts | ✅ |
+| the lobby: ONLINE against a relay's LOBBY and START frames; the relay's seed and port are used | `np_serial.py online` | ✅ |
+| a silent link ends in NO ANSWER, and OPTION reboots into the lobby | `np_serial.py client` lets the tape run out | ✅ |
+| the stack never reaches the resident code in the stack page | `np_serial.py` checks it after a minute of play | ✅ 30 bytes to spare |
+| a full match plays: ball, goals, score, clock | screenshots from the above (`build/shots/`) | ✅ |
+| the FujiNet commands and NetStream's behaviour | read from the firmware source only | ⏳ **needs real hardware** |
+| EXT mode: FujiNet clocks the serial port, all four voices play | read from the firmware source only; no emulator models it | ⏳ **needs real hardware** |
 | byte timing against a real POKEY and a real FujiNet UART | — | ⏳ **needs real hardware** |
-| how it sounds, how the delay feels | — | ⏳ **needs real hardware** |
+| a real relay (`bb-relay`) and the FujiNet Lobby user name | frames checked against the relay's source | ⏳ |
 | PAL machines | divisor and flag are set; never run | ⏳ |
 
-What the emulator cannot tell us is whether NetStream behaves as its source
-reads, and whether 0.9 ms of margin on the receive side is enough on real
-silicon. The first hardware test should be **one Atari against `vpeer.py`**:
-if vpeer reports HELLO, the tick counter climbs and `resent` stays near zero,
-the link is sound.
+The emulator cannot tell us whether NetStream behaves as its source reads,
+whether EXT mode clocks as expected, or whether 0.9 ms of margin on the
+receive side is enough on real silicon. The first hardware test should be
+**one Atari against `vpeer.py`**: if vpeer reports HELLO, the tick counter
+climbs at 60 a second and the Atari keeps playing, the link is sound.
 
 ## If it does not work
 
 | symptom | likely cause |
 |---|---|
 | `NO FUJINET ANSWERED` | no FujiNet on the bus, or it did not answer command `$E8` |
-| `FUJINET REFUSED NETSTREAM MODE` | firmware without the `$F0` command, or an address it could not make sense of; the lobby asks for the address again |
-| `WAITING FOR OPPONENT` forever | addresses swapped or mistyped (START goes back to the address prompt); both chose the same role; firmware NetStream without baud selection (it then talks 19200 to our 2400); UDP 6502 blocked |
-| `THIS IS NOT THE GAME IMAGE…` | a different dump; only the one in `rom/README.md` is supported |
-| `OPPONENT HAS A DIFFERENT VERSION` (host) | the two disks were built from different images or revisions of this code |
-| play stutters evenly, music drags | the input delay is below one and a half round trips: let the host time the link (RETURN at the delay prompt) or type a larger delay. `vpeer.py` shows the round trip |
-| game starts, then freezes for a moment now and then | packets are being lost or damaged: vpeer's `resent` counter will show it; check Wi-Fi, and on a real FujiNet try a larger NetStream `rx_depth` (see `docs/05-timing.md`) |
-| the two screens show different games | a desync — should not happen; please note what was going on and report it |
+| `FUJINET REFUSED NETSTREAM MODE` | firmware without the `$F0` command, or an address it could not make sense of |
+| `NO ANSWER FROM THE SERVER` | the relay is not running at that address and port, or does not speak protocol v1 |
+| `WAITING FOR THE OTHER ATARI` forever | addresses swapped or mistyped (START goes back); both chose the same role; firmware older than v1.6.0; UDP 6502 blocked |
+| connects, then nothing moves (real FujiNet) | EXT mode not clocking as the firmware source reads. Please report it, then try again holding **SELECT** while you press RETURN after the address: the link then uses voices 3+4 as its clock (two sound voices), as on an emulator |
+| `THIS IS NOT THE GAME IMAGE…` | a different dump; only the one in `rom/README.md` is supported. Also seen on an XL/XE booted **without OPTION held**: BASIC then covers part of the game |
+| `THE OTHER ATARI HAS ANOTHER VERSION` (host) | the two disks were built from different images or revisions of this code |
+| play stutters evenly, music drags | the input delay is too small for the link: let the host time it (RETURN at the delay prompt) or type a larger delay; through a relay, the relay's `--delay` |
+| `NO ANSWER` during a match | the other side went silent for 12.8 s: their machine, their FujiNet or the network |
+| `OUT OF SYNC` | the two games disagreed. This should never happen; please note what was going on and report it |
 
 ## Running the emulator tests yourself
 

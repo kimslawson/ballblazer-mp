@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""np_delay - how much input delay does the turn-taking link need?
+"""np_delay - how much input delay does the streaming link need?
 
 No emulator, no game image: two protocol endpoints (tools/npproto.py, the
-reference for resident.s) on a simulated line with a fixed latency, each
-running one tick per frame whenever the other side's input for that tick has
-arrived - exactly what the tick gate does.
+reference for resident.s) joined by a simulated line - 2400 baud serial at
+each end (a frame takes its length / 4 video frames to leave), a network leg
+of fixed latency in between. Each side runs one tick per video frame whenever
+the other side's input for that tick has arrived (the tick gate), and its
+transmitter sends frames back to back whenever there is something to say,
+just as `tx_kick` does.
 
-Checks the rule the lobby relies on (npproto.delay_for):
-
-    stall-free play needs   delay >= 1.5 * round trip
-    below that the game runs at about   2/3 * delay / round trip
-
-and prints the table, which is also the quickest way to see what a given
-link will feel like.
+Checks the rule the lobby relies on (npproto.delay_for): from the worst PING
+round trip the lobby would measure on that line, it must pick a delay that
+never stalls, and not more than a couple of frames beyond the least that
+would do. Prints the table, which is also the quickest way to see what a
+given link will feel like.
 """
 import heapq
+import math
 import os
 import sys
 
@@ -22,64 +24,73 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "..", "tools"))
 import npproto as P  # noqa: E402
 
-FRAMES, WARMUP = 3000, 300
+FRAMES, WARMUP = 2400, 300
+BPF = P.BYTES_PER_FRAME
 
 
-def stalled(rt, delay):
+def measured_rt(leg):
+    """The worst round trip the lobby's PING timing reports (whole frames of
+    RTCLOK, so up to one more than the real time)."""
+    ping = len(P.frame(P.T_PING, bytes(2)))
+    return math.ceil(2 * leg + 2 * ping / BPF) + 1
+
+
+def stalled(leg, delay):
     """Share of frames (%) in which the host / the client had to wait."""
-    eps = [P.Endpoint(True, delay), P.Endpoint(False, delay)]
+    eps = [P.Endpoint(delay), P.Endpoint(delay)]
     tick, stalls = [0, 0], [0, 0]
-    line, n = [], 0                    # (arrival time, serial, to whom, packet)
+    tx_free = [0.0, 0.0]               # when each transmitter is idle again
+    line, n = [], 0                    # (arrival time, serial, to whom, frame)
 
-    def send(t, to, p):
+    def kick(i, now):
         nonlocal n
-        heapq.heappush(line, (t + rt / 2, n, to, p))
-        n += 1
+        while tx_free[i] <= now:
+            f = eps[i].build()
+            if f is None:
+                return
+            start = max(now, tx_free[i])
+            tx_free[i] = start + len(f) / BPF
+            heapq.heappush(line, (tx_free[i] + leg, n, 1 - i, f))
+            n += 1
 
-    send(0, 1, eps[0].kick())
-    for f in range(FRAMES):
+    for fr in range(FRAMES):
         for i in (0, 1):
-            now = f + 0.37 * i         # the two machines are not in phase
-            while line and line[0][0] <= now and line[0][2] == i:
-                at, _, _, p = heapq.heappop(line)
-                answer = eps[i].on_packet(p)
-                if answer:
-                    send(at, 1 - i, answer)
+            now = fr + 0.37 * i            # the two machines are not in phase
+            while line and line[0][0] <= now:
+                _, _, to, f = heapq.heappop(line)
+                eps[to].on_frame(f, tick[to])
+            kick(i, now)
             e = eps[i]
-            if len(e.remote) <= tick[i]:
-                stalls[i] += f >= WARMUP
+            if len(e.remote) <= tick[i] or e.unacked() >= P.UNACKED_MAX:
+                stalls[i] += fr >= WARMUP
                 continue
-            e.push(P.code("U" if (tick[i] // 7) % 2 else "UL"))
+            e.push(P.code("U" if (tick[i] // 7) % 2 else "UL",
+                          trig=tick[i] % 23 == 0))
             tick[i] += 1
+    # what arrived is what was sent
+    for i in (0, 1):
+        k = min(len(eps[i].remote), len(eps[1 - i].local))
+        assert eps[i].remote[:k] == eps[1 - i].local[:k], "inputs corrupted"
     return [100.0 * s / (FRAMES - WARMUP) for s in stalls]
 
 
 def main():
     ok = True
-    print("round trip   stalled % of the time at input delay ...")
-    print("  (frames)   " + " ".join("%3d" % d for d in range(3, 21)))
-    for rt in range(2, 13):
-        row = [max(stalled(rt, d)) for d in range(3, 21)]
+    print("network  lobby    stalled % of the time at input delay ...")
+    print("one way  measures " + " ".join("%3d" % d for d in range(3, 21)))
+    for leg in range(0, 11):
+        row = [max(stalled(leg, d)) for d in range(3, 21)]
+        rt = measured_rt(leg)
         chosen = P.delay_for(rt)
-        print("     %2d      %s   lobby picks %d"
-              % (rt, " ".join("%3.0f" % v for v in row), chosen))
-        need = -(-3 * rt // 2)                         # ceil(1.5 * rt)
-        for d, v in zip(range(3, 21), row):
-            if d >= need and v > 0:
-                print("FAIL: round trip %d, delay %d stalls" % (rt, d))
-                ok = False
-            if d < need - 1 and v == 0:
-                print("FAIL: round trip %d, delay %d does not stall - the "
-                      "rule is too pessimistic" % (rt, d))
-                ok = False
-            if d < need - 1:                          # speed = 2/3 * d / rt
-                want = 100 - 100 * 2 * d / (3 * rt)
-                if abs(v - want) > 6:
-                    print("FAIL: round trip %d, delay %d: stalled %.0f%%, "
-                          "expected about %.0f%%" % (rt, d, v, want))
-                    ok = False
-        if max(stalled(rt, chosen)) > 0 and chosen < P.DELAY_MAX:
-            print("FAIL: the lobby's choice for round trip %d stalls" % rt)
+        least = next((d for d, v in zip(range(3, 21), row) if v == 0), None)
+        print("  %2d      %2d      %s   lobby picks %d"
+              % (leg, rt, " ".join("%3.0f" % v for v in row), chosen))
+        if chosen < P.DELAY_MAX and max(stalled(leg, chosen)) > 0:
+            print("FAIL: the lobby's choice for a %d-frame leg stalls" % leg)
+            ok = False
+        if least is not None and chosen > least + 2:
+            print("FAIL: the lobby's choice is %d frames more than needed"
+                  % (chosen - least))
             ok = False
     print("PASS" if ok else "FAIL")
     sys.exit(0 if ok else 1)

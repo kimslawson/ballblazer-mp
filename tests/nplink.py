@@ -18,9 +18,6 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 from rig import Rig  # noqa: E402
 
-TXBOX, RXBOX = 0x0AD0, 0x0AE0
-STOP_EN, STOP = 0x0AF0, 0x0AF1
-
 
 def labels(path):
     out = {}
@@ -49,7 +46,9 @@ def build(delay, seed):
 class Link:
     def __init__(self, delay=24, seed=0x1234, video=None):
         build(delay, seed)
-        self.L = labels(os.path.join(ROOT, "build/np/np1.lbl"))
+        self.L = L = labels(os.path.join(ROOT, "build/np/np1.lbl"))
+        self.TXBOX, self.RXBOX = L["TXBOX"], L["RXBOX"]
+        self.STOP_EN, self.STOP = L["TEST_STOP_EN"], L["TEST_STOP"]
         self.h = Rig(os.path.join(ROOT, "build/np/test-host.atr"),
                      display=":81", video=video)
         self.c = Rig(os.path.join(ROOT, "build/np/test-client.atr"),
@@ -66,12 +65,23 @@ class Link:
         self.h.__exit__(*a)
         self.c.__exit__(*a)
 
+    VARS = ("tick", "l_wr", "l_base", "r_wr", "sum_ok", "sum_bad", "hw_ready")
+
     def state(self, r):
-        m = r.dump(0x0180, 0x01BF)
-        b = r.dump(TXBOX, RXBOX)
-        g = lambda n: m[self.L[n] - 0x180]
-        return dict(tick=g("tick"), l_wr=g("l_wr"), l_base=g("l_base"),
-                    r_wr=g("r_wr"), tx=b[0:11], rxlen=b[RXBOX - TXBOX])
+        """The link's variables, and the two mailboxes."""
+        z = r.dump(0x0000, 0x00FF)
+        p2 = r.dump(0x0200, 0x02FF)
+        st = r.dump(0x0900, 0x0AFF)
+        b = r.dump(self.TXBOX, self.RXBOX)
+
+        def g(n):
+            a = self.L[n]
+            return z[a] if a < 0x100 else p2[a - 0x200] if a < 0x300 \
+                else st[a - 0x900]
+        out = {n: g(n) for n in self.VARS}
+        out["quiet"] = g("quiet") | st[self.L["quiet"] + 1 - 0x900] << 8
+        out.update(tx=b[0:16], rxlen=b[self.RXBOX - self.TXBOX])
+        return out
 
     def exchange(self):
         """Move mailbox contents across. Returns (host state, client state)."""
@@ -81,13 +91,13 @@ class Link:
             n = s_src["tx"][0]
             if n:
                 pkt = bytes(s_src["tx"][1:1 + n])
-                src.poke(TXBOX, 0)
+                src.poke(self.TXBOX, 0)
                 if not (self.drop and self.drop(pkt)):
                     self.pending[id(dst)].append(pkt)
             q = self.pending[id(dst)]
             if q and s_dst["rxlen"] == 0:
                 pkt = q.pop(0)
-                dst.poke(RXBOX, [len(pkt)] + list(pkt))
+                dst.poke(self.RXBOX, [len(pkt)] + list(pkt))
         return sh, sc
 
     def run(self, blocks, hin=None, cin=None, verbose=False):
@@ -112,8 +122,8 @@ class Link:
         lead = sh["tick"] if d < 128 else sc["tick"]
         target = (lead + ahead) & 0xFF
         for r in (self.h, self.c):
-            r.poke(STOP, target)
-            r.poke(STOP_EN, 1)
+            r.poke(self.STOP, target)
+            r.poke(self.STOP_EN, 1)
         for _ in range(max_blocks):
             sh, sc = self.run(1)
             if sh["tick"] == target and sc["tick"] == target:
@@ -123,7 +133,7 @@ class Link:
 
     def thaw(self):
         for r in (self.h, self.c):
-            r.poke(STOP_EN, 0)
+            r.poke(self.STOP_EN, 0)
 
     def diff(self, lo=0, hi=0xFFFF):
         """Addresses where the two machines' memory differs."""

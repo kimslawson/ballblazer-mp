@@ -67,3 +67,25 @@ SK_SEND = $43            ; transmit clocked by voice 4; receive side parked on
                          ;   because the atari800 NetSIO core (and so Fujisan)
                          ;   only relays NetStream bytes in modes $00/$10/
                          ;   $30/$40.
+
+; full duplex (resident.s hw_init); bits 0-1 keep the keyboard scan running
+SK_INT  = $33            ; mode 3: receive async on voices 3+4, transmit on
+                         ;   voice 4 - for emulators, whose NetSIO core only
+                         ;   relays NetStream in modes $00/$10/$30/$40 and
+                         ;   wants voices 3+4 set up as the baud generator
+SK_EXT  = $03            ; mode 0: both directions clocked by the serial
+                         ;   clock line, which FujiNet drives in NetStream
+                         ;   with flags $0C. No sound voice is involved.
+
+; ANTIC / GTIA / OS, for the "link lost" screen
+DMACTL  = $D400
+DLISTL  = $D402
+DLISTH  = $D403
+CHBASE  = $D409
+COLPF1  = $D017
+COLPF2  = $D018
+GRACTL  = $D01D
+COLDSV  = $E477          ; OS cold start: reboot (from the FujiNet's disk)
+COLPF0  = $D016
+PRIOR   = $D01B
+CHACTL  = $D401

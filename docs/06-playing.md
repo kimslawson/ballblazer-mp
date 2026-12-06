@@ -184,7 +184,7 @@ and not EXT mode, which no emulator models.
 | the lobby: menu, DIRECT prompts, both ways back, the timed handshake | the same test, typed through the real prompts | ✅ |
 | the lobby: ONLINE against a relay's LOBBY and START frames; the relay's seed and port are used | `np_serial.py online` | ✅ |
 | a silent link ends in NO ANSWER, and OPTION reboots into the lobby | `np_serial.py client` lets the tape run out | ✅ |
-| the stack never reaches the resident code in the stack page | `np_serial.py` checks it after a minute of play | ✅ 30 bytes to spare |
+| the stack never reaches the resident code in the stack page | `np_serial.py` checks it after a minute of play | ✅ 29–31 bytes to spare |
 | a full match plays: ball, goals, score, clock | screenshots from the above (`build/shots/`) | ✅ |
 | the FujiNet commands and NetStream's behaviour | read from the firmware source only | ⏳ **needs real hardware** |
 | EXT mode: FujiNet clocks the serial port, all four voices play | read from the firmware source only; no emulator models it | ⏳ **needs real hardware** |

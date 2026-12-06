@@ -891,7 +891,7 @@ build:  lda s_send
 ; arm - the first tick of a match (STATE was cleared at launch).
 ; The first `delay` ticks of both players run on neutral input.
 ; Last in RES3, nearest the stack: it is never needed again, so the stack
-; may grow over it (in the emulator it comes within 4 bytes of RES3's end).
+; may grow over it (in the emulator it comes within 5 bytes of RES3's end).
 ; ---------------------------------------------------------------------------
 arm:    ldx cfg_delay
         stx l_wr

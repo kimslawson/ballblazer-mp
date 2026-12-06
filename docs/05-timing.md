@@ -150,7 +150,7 @@ checksum slice of up to 32 bytes (about 600 cycles).
   frame built in the interrupt handler never sees a half-updated sum.
 - The tick hook and the IRQ-context protocol code share no scratch
   variables. They once did, and `tests/np_serial.py` caught it.
-- Stack: the deepest the stack has been seen to go is `$01DC`, with the
+- Stack: the deepest the stack has been seen to go is `$01DB`, with the
   serial IRQ landing in a display kernel's long routine. The resident code
   below it in the stack page ends at `$01BD`. `docs/01-architecture.md`
   explains the arrangement.

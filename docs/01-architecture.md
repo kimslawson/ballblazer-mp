@@ -134,12 +134,12 @@ every byte and draw the same pictures, so nothing reads it either.
 
 Notes:
 
-- **Stack.** In the serial test the stack's deepest byte is `$01DC`. That
+- **Stack.** In the serial test the stack's deepest byte is `$01DB`. That
   happens with the serial IRQ landing inside a display kernel's long routine.
   `arm` (26 bytes) sits at the top of `RES3`. It runs once, on the first
   tick, and the stack may grow over it afterwards. The last live code byte is
   `$01BD`. `tests/np_serial.py` checks the code below `arm` is intact after a
-  minute of play, and prints the margin (30 bytes).
+  minute of play, and prints the margin (29–31 bytes across the test roles).
 - **Zero page is not free.** `$91–$A0` passed the read test and is zero for
   most of a match, but a routine on a rare path uses it as scratch. The patch
   uses no zero page during play.

@@ -101,7 +101,7 @@ Two-machine Ballblazer over FujiNet. Legend: `[x]` done and verified ·
   the firmware source; nothing here has talked to a real FujiNet.
 - The receive margin is 0.9 ms (4.16 ms byte time against a 3.26 ms display
   kernel). The emulator says it holds; real hardware has the last word.
-- Stack: 30 bytes between the deepest stack byte seen (`$01DC`) and the
+- Stack: 29 bytes between the deepest stack byte seen (`$01DB`) and the
   resident code below it. Real interrupt timing could nest deeper than the
   emulator showed.
 - FujiNet firmware before v1.6.0 has the UDP-stream command but not baud
